@@ -56,7 +56,12 @@ func (c *Capped[T]) Track(ctx context.Context, payload T, batchSize int64) (func
 	defer cancel()
 	go func() {
 		<-ctx.Done()
+		// Broadcast with the lock held: Track holds the lock from its room
+		// check until Wait releases it, so the wake-up can not fall in that gap
+		// and be lost.
+		c.cond.L.Lock()
 		c.cond.Broadcast()
+		c.cond.L.Unlock()
 	}()
 
 	pending := c.t.Pending()

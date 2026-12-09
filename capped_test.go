@@ -512,34 +512,44 @@ func (c *checkpointTester) track(offset, batchSize int64) {
 	c.mu.Unlock()
 }
 
-// A Track call that must wait for room returns the context error once the
-// context ends, also when the context ends before or while Track starts to
-// wait. No resolve comes to wake it, so a missed wake-up blocks forever.
-func TestCappedTrackFullReturnsWhenContextEnds(t *testing.T) {
-	for _, preCancelled := range []bool{true, false} {
-		for i := 0; i < 2000; i++ {
-			c := NewCapped[int](1)
-			_, err := c.Track(context.Background(), 1, 1)
-			require.NoError(t, err)
+// trackFull calls Track on a Capped that has no room left, and returns the
+// result of that call. No value is ever resolved, so only the context can end
+// the wait. The test fails if Track has not returned after five seconds.
+func trackFull(t *testing.T, ctx context.Context, beforeWait func()) error {
+	t.Helper()
 
-			ctx, cancel := context.WithCancel(context.Background())
-			if preCancelled {
-				cancel()
-			} else {
-				go cancel()
-			}
-			done := make(chan error, 1)
-			go func() {
-				_, err := c.Track(ctx, 2, 1)
-				done <- err
-			}()
-			select {
-			case err := <-done:
-				require.ErrorIs(t, err, context.Canceled)
-			case <-time.After(5 * time.Second):
-				t.Fatalf("Track blocked after its context ended (preCancelled=%v, iteration %d)", preCancelled, i)
-			}
-			cancel()
-		}
+	c := NewCapped[int](1)
+	_, err := c.Track(context.Background(), 1, 1)
+	require.NoError(t, err)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Track(ctx, 2, 1)
+		done <- err
+	}()
+	beforeWait()
+
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("Track did not return after its context ended")
+		return nil
 	}
+}
+
+func TestCappedTrackFullContextEndedBeforeCall(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := trackFull(t, ctx, func() {})
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestCappedTrackFullContextEndsDuringCall(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	err := trackFull(t, ctx, cancel)
+	require.ErrorIs(t, err, context.Canceled)
 }

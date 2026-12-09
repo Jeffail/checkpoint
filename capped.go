@@ -51,20 +51,18 @@ func (c *Capped[T]) Track(ctx context.Context, payload T, batchSize int64) (func
 	c.cond.L.Lock()
 	defer c.cond.L.Unlock()
 
-	var cancel func()
-	ctx, cancel = context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		<-ctx.Done()
-		// Broadcast with the lock held: Track holds the lock from its room
-		// check until Wait releases it, so the wake-up can not fall in that gap
-		// and be lost.
-		c.cond.L.Lock()
-		c.cond.Broadcast()
-		c.cond.L.Unlock()
-	}()
-
 	pending := c.t.Pending()
+	if pending > 0 && pending+batchSize > c.cap {
+		// Wake the wait when ctx ends. Broadcast takes the lock, so it runs
+		// only while Track waits or after it returns: a sync.Cond loses a
+		// Broadcast that runs before Wait starts.
+		stop := context.AfterFunc(ctx, func() {
+			c.cond.L.Lock()
+			defer c.cond.L.Unlock()
+			c.cond.Broadcast()
+		})
+		defer stop()
+	}
 	for pending > 0 && pending+batchSize > c.cap {
 		c.cond.Wait()
 		if err := ctx.Err(); err != nil {

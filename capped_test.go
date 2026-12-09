@@ -515,19 +515,24 @@ func (c *checkpointTester) track(offset, batchSize int64) {
 // trackFull calls Track on a Capped that has no room left, and returns the
 // result of that call. No value is ever resolved, so only the context can end
 // the wait. The test fails if Track has not returned after five seconds.
-func trackFull(t *testing.T, ctx context.Context, beforeWait func()) error {
+func trackFull(t *testing.T, ctx context.Context, whileTracking func()) error {
 	t.Helper()
 
+	// Cap 1 and one value pending: the next Track must wait for room.
 	c := NewCapped[int](1)
 	_, err := c.Track(context.Background(), 1, 1)
 	require.NoError(t, err)
 
+	// Track in its own goroutine, because it blocks until the context ends.
 	done := make(chan error, 1)
 	go func() {
 		_, err := c.Track(ctx, 2, 1)
 		done <- err
 	}()
-	beforeWait()
+
+	// Track may or may not be in Wait yet. The result must be the same in
+	// both cases.
+	whileTracking()
 
 	select {
 	case err := <-done:
@@ -538,6 +543,8 @@ func trackFull(t *testing.T, ctx context.Context, beforeWait func()) error {
 	}
 }
 
+// A Track call on a full tracker with a context that ended before the call
+// returns the context error.
 func TestCappedTrackFullContextEndedBeforeCall(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -546,6 +553,8 @@ func TestCappedTrackFullContextEndedBeforeCall(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
+// A Track call on a full tracker returns the context error when the context
+// ends during the call.
 func TestCappedTrackFullContextEndsDuringCall(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
